@@ -1,6 +1,6 @@
 Flask
 flask_wtf
-flask-csp
+flask-talisman
 jsonschema
 requests
 flask_cors
