@@ -23,7 +23,7 @@ The API instructions focus on modelling how to build and test an API incremental
     pip install flask_cors
     pip install flask_limiter
     pip install flask_wtf
-    pip install flask_csp
+    pip install flask-talisman
     pip install jsonschema
     pip install requests
 ```
@@ -227,6 +227,7 @@ Students can create files as they are needed. This structure defines the correct
 │   ├── partials
 │   │   ├──footer.html
 │   │   └──menu.html
+│   ├──add.html
 │   ├──index.html
 │   ├──layout.html
 │   └──privacy.html
@@ -254,15 +255,18 @@ By default, browsers block requests between different "origins" (different ports
 - Your API runs on `http://localhost:3000`
 - These are different origins!
 
-**Why do we need CORS?**
-Without CORS, when your PWA tries to request data from the API, the browser will block it saying: "These are different servers, this might be dangerous!"
+**Does this project need CORS?**
+Not yet! CORS rules are only enforced by browsers. In this project, the browser only talks to the PWA, then Python (`main.py`) requests the data from the API. No browser request is made to the API, so nothing is blocked.
+
+**Why do we configure CORS?**
+So other apps can use your API later. If JavaScript running in a browser used `fetch()` to request data from the API without CORS, the browser would block it saying: "These are different servers, this might be dangerous!"
 
 **The CORS Configuration:**
 
 - `CORS(api)` = "Allow requests from other origins"
 - `CORS_HEADERS` = "Allow Content-Type header" (needed for JSON)
 
-**In Production:** You'd limit CORS to only allow YOUR specific PWA domain, not all origins.
+**In Production:** You'd limit CORS to only allow the specific domains that need it, not all origins.
 
 **Understanding Rate Limiting:**
 
@@ -276,13 +280,16 @@ Rate limiting protects your API from abuse by limiting how many requests each us
 
 **How This Configuration Works:**
 
-- `default_limits`: Everyone gets max 200 requests/day, 50/hour
+- `default_limits`: Each IP address gets max 2000 requests/day, 500/hour
 - `@limiter.limit("3/second")`: This specific endpoint allows only 3 requests per second
 - `get_remote_address`: Tracks limits per IP address
 - `storage_uri="memory://"`: Stores counters in RAM (resets when server restarts)
 
 **What Happens When Limit Exceeded?**
 User receives `429 Too Many Requests` error.
+
+**Who shares the limit?**
+Every request from your PWA comes from the same IP address (the PWA server), so all of your PWA users share one limit. If the limit is too low, the home page will stop loading data and show "Failed to retrieve data from the API".
 
 ```python
 from flask import Flask
@@ -301,7 +308,7 @@ api.config["CORS_HEADERS"] = "Content-Type"
 limiter = Limiter(
     get_remote_address,
     app=api,
-    default_limits=["200 per day", "50 per hour"],
+    default_limits=["2000 per day", "500 per hour"],
     storage_uri="memory://",
 )
 
@@ -323,7 +330,10 @@ if __name__ == "__main__":
     api.run(debug=True, host="0.0.0.0", port=3000)
 ```
 
-### Step 3: Test your basic API with Thunder Client
+### Step 4: Test your basic API with Thunder Client
+
+> [!Important]
+> Some of the screen recordings show the API running on a different port (e.g. `127.0.0.1:1000`). Your API runs on port 3000, so always use `http://localhost:3000` when you follow the recordings.
 
 ![Screen recording testing an API with Thunder Client](/docs/README_resources/test_basic_API.gif "Follow these steps to test your basic API")
 
@@ -378,7 +388,7 @@ return {"error": "Unauthorised"}, 401  # Tell client: "You're not allowed"
 
 ---
 
-### Step 4: Build a basic GET response
+### Step 5: Build a basic GET response
 
 **Understanding `with` Context Managers for Databases:**
 
@@ -398,10 +408,15 @@ This works, but what if an error happens before `con.close()` is called? The con
 Python's `with` statement simplifies resource management. It automatically handles the setup and teardown, even if errors occur.
 
 ```python
-with sql.connect("database/data_source.db") as con:
+from contextlib import closing
+
+with closing(sql.connect("database/data_source.db")) as con:
     # ... do database work ...
 # The connection is automatically closed here!
 ```
+
+**Why do we need `closing()`?**
+SQLite connections are unusual. On its own, `with sql.connect(...)` saves (commits) or undoes your changes, but it does NOT close the connection. Wrapping the connection in `closing()` makes sure it is closed. Because `closing()` does not save changes, you must call `con.commit()` after an INSERT.
 
 **Why is `with` better?**
 
@@ -451,7 +466,7 @@ def get():
 This Python implementation in 'database_manager.py'
 
 1. Imports all the required dependencies for the project
-2. Connects to the SQLite3 database using a `with` context manager.
+2. Connects to the SQLite3 database using a `with` context manager and `closing()`.
 3. Executes a query.
 4. Converts the query data to a JSON structure.
 5. Returns the JSON data.
@@ -479,6 +494,7 @@ migrate_data = [
 - **Flexible**: Can add/remove fields without breaking client code
 
 ```python
+from contextlib import closing
 from flask import jsonify
 import sqlite3 as sql
 from jsonschema import validate
@@ -486,7 +502,7 @@ from flask import current_app
 
 
 def extension_get(lang):
-    with sql.connect("database/data_source.db") as con:
+    with closing(sql.connect("database/data_source.db")) as con:
         cur = con.cursor()
         cur.execute("SELECT * FROM extension WHERE language LIKE ?;", [lang])
         migrate_data = [
@@ -503,7 +519,7 @@ def extension_get(lang):
     return jsonify(migrate_data)
 ```
 
-### Step 5: Test your basic GET Response
+### Step 6: Test your basic GET Response
 
 ![Screen recording testing a API GET with Thunder Client](/docs/README_resources/test_basic_GET_API.gif "Follow these steps to test your basic GET API")
 
@@ -525,7 +541,7 @@ def extension_get(lang):
 
 ---
 
-### Step 6 Add a GET request argument to filter extensions by language
+### Step 7: Add a GET request argument to filter extensions by language
 
 **Understanding Query Parameters:**
 
@@ -545,7 +561,10 @@ http://127.0.0.1:3000?lang=python
 - GET requests
 - Bookmarkable URLs
 
-**Security Note:** We validate that `lang` contains only alphabetic characters using `.isalpha()` to prevent SQL injection attacks!
+**Security Note:** Two layers of security protect this query:
+
+- The `?` placeholder in the SQL query is the main protection against SQL injection attacks. The database treats `lang` as data, never as SQL code.
+- `.isalpha()` validates that `lang` contains only alphabetic characters, so unexpected input (including the `%` wildcard) is rejected early.
 
 Extend the `get():` method in `api.py` to either get all data or data that matches a language parameter from the database by
 
@@ -574,7 +593,7 @@ Extend the database query in the `extension_get():` method in the `database_mana
 
 ```python
 def extension_get(lang):
-    with sql.connect("database/data_source.db") as con:
+    with closing(sql.connect("database/data_source.db")) as con:
         cur = con.cursor()
         cur.execute("SELECT * FROM extension WHERE language LIKE ?;", [lang])
         migrate_data = [
@@ -591,7 +610,7 @@ def extension_get(lang):
     return jsonify(migrate_data)
 ```
 
-### Step 7: Test your GET Response
+### Step 8: Test your GET Response
 
 ![Screen recording testing a API GET with Thunder Client](/docs/README_resources/test_GET_API.gif "Follow these steps to test your GET API")
 
@@ -617,7 +636,7 @@ def extension_get(lang):
 
 ---
 
-### Step 8: Setup your basic POST response
+### Step 9: Setup your basic POST response
 
 Extend the `/add_extension` route in api.py to pass the POST data to the 'dbHandler' and set up a driver to return the response with a 201 status code.
 
@@ -636,7 +655,7 @@ def extension_add(response):
     return data, 200
 ```
 
-### Step 9: Test your basic POST response
+### Step 10: Test your basic POST response
 
 ![Screen recording testing a API basic POST with Thunder Client](/docs/README_resources/test_basic_POST_API.gif "Follow these steps to test your basic POST API")
 
@@ -658,7 +677,7 @@ def extension_add(response):
 
 ---
 
-### Step 10: Extend the dbHandler to validate the JSON
+### Step 11: Extend the dbHandler to validate the JSON
 
 **Understanding JSON Schema Validation:**
 
@@ -777,9 +796,9 @@ Sample JSON data for you to test the API:
 {"name": "test", "hyperlink": "https://marketplace.visualstudio.com/items?itemName=123.html", "about": "This is a test", "image": "https://test.jpg", "language": "BASH"}
 ```
 
-### Step 10: Test your validation POST response
+### Step 12: Test your validation POST response
 
-![Screen recording testing a API basic POST with Thunder Client](/docs/README_resources/test_POST_API_Auth.gif "Follow these steps to test your basic POST API")
+![Screen recording testing a API basic POST with Thunder Client](/docs/README_resources/test_validated_POST_API.gif "Follow these steps to test your POST API validation")
 
 #### ✅ Checkpoint: JSON Validation Working
 
@@ -809,14 +828,14 @@ Sample JSON data for you to test the API:
 
 ---
 
-### Step 11: Insert the POST data into the database
+### Step 13: Insert the POST data into the database
 
 Update the `extension_add():` method in database_manager.py to INSERT the JSON data into the database. The `extID` is not required as it has been configured to auto increment in the database table.
 
 ```python
 def extension_add(data):
     if validate_json(data):
-        with sql.connect("database/data_source.db") as con:
+        with closing(sql.connect("database/data_source.db")) as con:
             cur = con.cursor()
             cur.execute(
                 "INSERT INTO extension (name, hyperlink, about, image, language) VALUES (?, ?, ?, ?, ?);",
@@ -832,7 +851,6 @@ def extension_add(data):
         return jsonify({"message": "Extension added successfully"}), 201
     else:
         return jsonify({"error": "Invalid JSON"}), 400
-        return {"error": "Invalid JSON"}, 400
 ```
 
 #### ✅ Checkpoint: Database Insertion Working
@@ -855,7 +873,7 @@ def extension_add(data):
 
 ---
 
-### Step 12: Implement POST Authorisation
+### Step 14: Implement POST Authorisation
 
 **Understanding API Authentication:**
 
@@ -933,7 +951,7 @@ def post():
         return {"error": "Unauthorised"}, 401
 ```
 
-### Step 13: Test your authorisation for a POST response
+### Step 15: Test your authorisation for a POST response
 
 ![Screen recording testing a API basic POST with Thunder Client](/docs/README_resources/test_POST_API_Auth.gif "Follow these steps to test your POST API Authorisation")
 
@@ -964,7 +982,7 @@ def post():
 
 ---
 
-### Step 14: Configure the logger to log to api_security_log.log
+### Step 16: Configure the logger to log to api_security_log.log
 
 Extend the `api.py` with the implementation below, which should be inserted directly below the `imports`. This will configure the logger to log to a file for security analysis.
 
@@ -1007,6 +1025,7 @@ logging.basicConfig(
 │   ├── partials
 │   │   ├──footer.html
 │   │   └──menu.html
+│   ├──add.html
 │   ├──index.html
 │   ├──layout.html
 │   └──privacy.html
@@ -1020,7 +1039,7 @@ This Jinga2/HTML implementation in layout.html:
 2. The menu and footer are defined in a partial for easy maintenance.
 3. The body will be defined by the block content when the `layout.html` is inherited.
 4. Bootstrap components (CSS & JavaScript) are linked.
-5. JS Components, including the PWA service worker, are linked.
+5. JS Components are linked.
 
 ```html
 <!DOCTYPE html>
@@ -1028,7 +1047,7 @@ This Jinga2/HTML implementation in layout.html:
   <head>
     <meta
       http-equiv="Content-Security-Policy"
-      content="base-uri 'self'; default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' *; media-src 'self'; font-src 'self'; connect-src 'self'; object-src 'self'; worker-src 'self'; frame-src 'none'; form-action 'self'; manifest-src 'self'"
+      content="base-uri 'self'; default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' * data:; media-src 'self'; font-src 'self'; connect-src 'self'; object-src 'self'; worker-src 'self'; frame-src 'none'; form-action 'self'; manifest-src 'self'"
     />
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -1044,7 +1063,6 @@ This Jinga2/HTML implementation in layout.html:
     <main>{% block content %}{% endblock %}</main>
     {% include "partials/footer.html" %}
     <script src="static/js/bootstrap.bundle.min.js"></script>
-    <script src="static/js/serviceWorker.js"></script>
     <script src="static/js/app.js"></script>
   </body>
 </html>
@@ -1221,12 +1239,32 @@ Insert the basic HTML into index.html.
 {% endblock %}
 ```
 
+**Understanding Security Headers with Flask-Talisman:**
+
+Security headers are instructions your server sends with each response to tell the browser how to keep the user safe. [Flask-Talisman](https://github.com/wntrblm/flask-talisman) adds them to every page for you, so you can't forget one.
+
+| Header                    | What it does                                                      |
+| ------------------------- | ----------------------------------------------------------------- |
+| `Content-Security-Policy` | Controls where scripts, styles and images can load from (stops XSS) |
+| `X-Frame-Options`         | Stops other websites putting your app in a frame (clickjacking)   |
+| `X-Content-Type-Options`  | Stops the browser guessing file types                             |
+| `Referrer-Policy`         | Limits what other websites are told about where a user came from  |
+
+**How This Configuration Works:**
+
+- `content_security_policy=csp`: The rules for what the browser can load. `'self'` = only from your app, `*` = from any website, `data:` = images written inside the CSS (Bootstrap uses these for its icons), `'none'` = never
+- `content_security_policy_report_uri`: Where the browser reports anything it blocks
+- `force_https=False`: Talisman redirects users to HTTPS by default, but your development server only uses HTTP
+- `session_cookie_secure=False`: Allows the session cookie (needed for CSRF protection) to be sent over HTTP
+
+**In Production:** You'd use HTTPS and change both `False` settings to `True`.
+
 This Python Flask implementation in `main.py`
 
 1. Imports all dependencies required for the whole project.
 2. Set up CSRFProtect to provide asynchronous keys that protect the app from a CSRF attack. Students will need to generate a unique basic 16 secret key with [https://acte.ltd/utils/randomkeygen](https://acte.ltd/utils/randomkeygen).
 3. Defines the head attribute for authorising a POST request to the API.
-4. Define a secure Content Secure Policy (CSP) head.
+4. Define a secure Content Security Policy (CSP) and use Talisman to add it, and other security headers, to every response.
 5. Configures the Flask app.
 6. Redirect /index.html to the domain root for a consistent user experience.
 7. Renders the index.html for a GET app route.
@@ -1239,7 +1277,7 @@ from flask import render_template
 from flask import request
 import requests
 from flask_wtf import CSRFProtect
-from flask_csp.csp import csp_header
+from flask_talisman import Talisman
 import logging
 
 
@@ -1250,6 +1288,31 @@ app.secret_key = b"6HlQfWhu03PttohW;apl"
 
 app_header = {"Authorisation": "4L50v92nOgcDCYUM"}
 
+csp = {
+    "base-uri": "'self'",
+    "default-src": "'self'",
+    "style-src": "'self'",
+    "script-src": "'self'",
+    "img-src": "* data:",
+    "media-src": "'self'",
+    "font-src": "'self'",
+    "object-src": "'self'",
+    "child-src": "'self'",
+    "connect-src": "'self'",
+    "worker-src": "'self'",
+    "frame-ancestors": "'none'",
+    "form-action": "'self'",
+    "frame-src": "'none'",
+}
+
+talisman = Talisman(
+    app,
+    force_https=False,
+    session_cookie_secure=False,
+    content_security_policy=csp,
+    content_security_policy_report_uri="/csp_report",
+)
+
 
 @app.route("/index.html", methods=["GET"])
 def root():
@@ -1257,25 +1320,6 @@ def root():
 
 
 @app.route("/", methods=["GET"])
-@csp_header(
-        {
-        "base-uri": "self",
-        "default-src": "'self'",
-        "style-src": "'self'",
-        "script-src": "'self'",
-        "img-src": "*",
-        "media-src": "'self'",
-        "font-src": "self",
-        "object-src": "'self'",
-        "child-src": "'self'",
-        "connect-src": "'self'",
-        "worker-src": "'self'",
-        "report-uri": "/csp_report",
-        "frame-ancestors": "'none'",
-        "form-action": "'self'",
-        "frame-src": "'none'",
-        }
-)
 def index():
     return render_template("/index.html")
 
@@ -1292,13 +1336,13 @@ if __name__ == "__main__":
 
 ```
 
-### Step 7: Test the basic index.html
+### Step 6: Test the basic index.html
 
 ```bash
 python main.py
 ```
 
-![A render of the basic index.html](README_resources\basic_index.png "The basic index.html should load like this")
+![A render of the basic index.html](/docs/README_resources/basic_index.png "The basic index.html should load like this")
 
 #### ✅ Checkpoint: Basic PWA Application Running
 
@@ -1315,13 +1359,13 @@ python main.py
 # 5. Verify menu links work (Home, Add Extension, Privacy)
 ```
 
-> **PWA not loading?** Check that Flask, flask_wtf, flask_csp, and requests are installed: `pip list | grep -i flask`
+> **PWA not loading?** Check that Flask, flask_wtf, flask-talisman, and requests are installed: `pip list | grep -i flask`
 >
 > **Having issues?** See [🔧 Troubleshooting - Flask Application Issues](#-troubleshooting-common-issues)
 
 ---
 
-### Step 8: Setup the Privacy Policy
+### Step 7: Setup the Privacy Policy
 
 ```html
 {% extends 'layout.html' %} {% block content %}
@@ -1343,9 +1387,9 @@ def privacy():
     return render_template("/privacy.html")
 ```
 
-### Step 9: Test privacy.html and search functionality.
+### Step 8: Test privacy.html and search functionality.
 
-![A render of the privacy.html](README_resources\privacy_search.png "The privacy index.html should load like this")
+![A render of the privacy.html](/docs/README_resources/privacy_search.png "The privacy index.html should load like this")
 
 Ensure your page renders correctly with the test cases:
 
@@ -1376,7 +1420,7 @@ Ensure your page renders correctly with the test cases:
 
 ---
 
-### Step 10: Setup the cards and request the data from the API
+### Step 9: Setup the cards and request the data from the API
 
 **From Direct Database Access to HTTP Requests:**
 
@@ -1476,7 +1520,7 @@ Replace the test html in 'index.html` template that:
     <div class="btn-group" role="group" aria-label="Filter by language">
       <button type="button" class="btn btn-primary" id="all">All</button>
       <button type="button" class="btn btn-primary" id="python">Python</button>
-      <button type="button" class="btn btn-primary" id="c++">C++</button>
+      <button type="button" class="btn btn-primary" id="cpp">CPP</button>
       <button type="button" class="btn btn-primary" id="bash">BASH</button>
       <button type="button" class="btn btn-primary" id="sql">SQL</button>
       <button type="button" class="btn btn-primary" id="html">HTML</button>
@@ -1491,7 +1535,7 @@ Replace the test html in 'index.html` template that:
     {% if data.error is not defined %}
       {% for row in data %}
       <div class="col-sm-12 col-lg-4 mb-4">
-        <div class="card h-100" style="width: 18rem">
+        <div class="card h-100">
           <img
             src="{{ row.image }}"
             class="card-img-top"
@@ -1511,7 +1555,7 @@ Replace the test html in 'index.html` template that:
 {% endblock %}
 ```
 
-### Step 11: Test the index.html and API integration
+### Step 10: Test the index.html and API integration
 
 ![Screen recording testing a the index and the API integration](/docs/README_resources/test_index_and_API.gif "Follow these steps to test your index.html and API")
 
@@ -1525,7 +1569,7 @@ Replace the test html in 'index.html` template that:
 #
 # 2. Open browser to http://localhost:5000
 #    - Should see Bootstrap jumbotron header
-#    - Should see filter buttons (All, Python, C++, etc.)
+#    - Should see filter buttons (All, Python, CPP, etc.)
 #    - Should see Bootstrap cards displaying extensions from database
 #
 # 3. Test API connection:
@@ -1534,10 +1578,7 @@ Replace the test html in 'index.html` template that:
 #    - Restart API server
 #    - Refresh browser → Data should load again
 #
-# 4. Test filter buttons:
-#    - Click "Python" button → URL should change to ?lang=python
-#    - Should see only Python extensions
-#    - Click "All" → Should see all extensions again
+# Note: The filter buttons will not work until Step 13
 ```
 
 > **No data showing?** Check both servers are running and the API URL in main.py is correct: `http://127.0.0.1:3000`
@@ -1602,7 +1643,7 @@ User Browser
 
 ---
 
-### Step 12: Implement a form with attribute controls to POST a new extension to API.
+### Step 11: Implement a form with attribute controls to POST a new extension to API.
 
 **Understanding Request Data: Form Data vs JSON:**
 
@@ -1778,7 +1819,7 @@ def form():
         return render_template("/add.html", data={})
 ```
 
-### Step 13: Add event listeners to the `/` page for the buttons to filter the extensions by language.
+### Step 12: Add event listeners to the `/` page for the buttons to filter the extensions by language.
 
 Extend `app.js` with a script to provide functionality to the home page buttons.
 
@@ -1808,7 +1849,7 @@ document.addEventListener("DOMContentLoaded", function () {
 });
 ```
 
-### Step 14: Forward the GET request argument to the API to filter extensions by language.
+### Step 13: Forward the GET request argument to the API to filter extensions by language.
 
 ```python
     url = "http://127.0.0.1:3000"
@@ -1826,6 +1867,8 @@ document.addEventListener("DOMContentLoaded", function () {
 # 2. Test complete workflow:
 #    a) Go to http://localhost:5000
 #    b) Click filter buttons → Data should filter by language
+#       - Click "Python" → URL should change to ?lang=python
+#       - Click "All" → Should see all extensions again
 #    c) Click "Add Extension" → Form should load
 #    d) Submit new extension → Success message should appear
 #    e) Return to home → New extension should appear in cards
@@ -1844,12 +1887,218 @@ document.addEventListener("DOMContentLoaded", function () {
 #    - Try to add extension → Should show error message
 #    - Restart API → Everything works again
 #
-# 6. Verify security logs:
-#    - main_security_log.log exists and contains entries
+# 6. Verify security log:
 #    - api_security_log.log exists and contains entries
 ```
 
-> **Everything working?** Great! Your PWA is complete and communicating with the API. Next: Step 15 for final logging setup.
+> **Everything working?** Great! Your PWA is communicating with the API. Next: Step 14 to make it work offline.
+
+---
+
+### Step 14: Set up the service worker and manifest so the PWA works offline and can be installed
+
+**Understanding Service Worker Scope:**
+
+A service worker can only control pages in the same folder it is served from, or in folders below it. This is called its "scope".
+
+- Served from `/static/js/serviceWorker.js` = Can only control pages under `/static/js/` (there are none!)
+- Served from `/serviceWorker.js` = Can control the whole app
+
+The file stays in the `static/js` folder, but Flask serves it from the root of the app.
+
+Extend the imports in `main.py`:
+
+```python
+from flask import send_from_directory
+```
+
+Extend `main.py` to include an app route to serviceWorker.js
+
+```python
+@app.route("/serviceWorker.js", methods=["GET"])
+def service_worker():
+    return send_from_directory("static/js", "serviceWorker.js")
+```
+
+Update the top of `app.js` so it registers the service worker from the root.
+
+```js
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker
+      .register("/serviceWorker.js")
+      .then((res) => console.log("service worker registered"))
+      .catch((err) => console.log("service worker not registered", err));
+  });
+}
+```
+
+This JS implementation in `serviceWorker.js`:
+
+1. Lists the files needed to load the home page offline. If any path is wrong, none of the files are cached.
+2. Caches the files when the service worker is installed.
+3. Removes any old caches when the service worker is activated.
+4. Tries the network first for GET requests, then uses the cache if the network fails. Requests to other websites (like the extension icons) are left to the browser.
+
+```js
+const assets = [
+  "/",
+  "/static/css/style.css",
+  "/static/css/bootstrap.min.css",
+  "/static/js/bootstrap.bundle.min.js",
+  "/static/js/app.js",
+  "/static/manifest.json",
+  "/static/images/logo.png",
+  "/static/images/favicon.png",
+  "/static/icons/icon-128x128.png",
+  "/static/icons/icon-192x192.png",
+  "/static/icons/icon-384x384.png",
+  "/static/icons/icon-512x512.png",
+  "/static/icons/desktop_screenshot.png",
+  "/static/icons/mobile_screenshot.png",
+];
+
+const CATALOGUE_ASSETS = "catalogue-assets";
+
+self.addEventListener("install", (installEvt) => {
+  installEvt.waitUntil(
+    caches
+      .open(CATALOGUE_ASSETS)
+      .then((cache) => cache.addAll(assets))
+      .then(() => self.skipWaiting())
+      .catch((e) => {
+        console.log(e);
+      })
+  );
+});
+
+self.addEventListener("activate", function (evt) {
+  evt.waitUntil(
+    caches
+      .keys()
+      .then((keyList) => {
+        return Promise.all(
+          keyList.map((key) => {
+            if (key !== CATALOGUE_ASSETS) {
+              console.log("Removed old cache from", key);
+              return caches.delete(key);
+            }
+          })
+        );
+      })
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", function (evt) {
+  const url = new URL(evt.request.url);
+  if (evt.request.method !== "GET" || url.origin !== self.location.origin) {
+    return;
+  }
+  evt.respondWith(
+    fetch(evt.request).catch(() => {
+      return caches.open(CATALOGUE_ASSETS).then((cache) => {
+        return cache.match(evt.request);
+      });
+    })
+  );
+});
+```
+
+Update `manifest.json` with a name, a short name and a label for each screenshot. All `src` paths must start with `/`, otherwise the browser looks for them inside the `static` folder twice (`/static/static/icons/...`).
+
+```json
+{
+    "name": "VS Code Extensions for Software Engineering",
+    "short_name": "VS Code Ext",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#000",
+    "theme_color": "#000",
+    "orientation": "landscape-primary",
+    "icons": [
+      {
+        "src": "/static/icons/icon-128x128.png",
+        "type": "image/png",
+        "sizes": "128x128",
+        "purpose": "maskable"
+      },
+      {
+        "src": "/static/icons/icon-128x128.png",
+        "type": "image/png",
+        "sizes": "128x128",
+        "purpose": "any"
+      },
+      {
+        "src": "/static/icons/icon-192x192.png",
+        "type": "image/png",
+        "sizes": "192x192",
+        "purpose": "maskable"
+      },
+      {
+        "src": "/static/icons/icon-192x192.png",
+        "type": "image/png",
+        "sizes": "192x192",
+        "purpose": "any"
+      },
+      {
+        "src": "/static/icons/icon-384x384.png",
+        "type": "image/png",
+        "sizes": "384x384",
+        "purpose": "maskable"
+      },
+      {
+        "src": "/static/icons/icon-384x384.png",
+        "type": "image/png",
+        "sizes": "384x384",
+        "purpose": "any"
+      },
+      {
+        "src": "/static/icons/icon-512x512.png",
+        "type": "image/png",
+        "sizes": "512x512",
+        "purpose": "maskable"
+      },
+      {
+        "src": "/static/icons/icon-512x512.png",
+        "type": "image/png",
+        "sizes": "512x512",
+        "purpose": "any"
+      }
+    ],
+  "screenshots" : [
+    {
+      "src": "/static/icons/desktop_screenshot.png",
+      "sizes": "1920x1080",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Desktop view of the home page"
+    },
+        {
+      "src": "/static/icons/mobile_screenshot.png",
+      "sizes": "1080x1920",
+      "type": "image/png",
+      "label": "Mobile view of the home page"
+    }
+  ]
+  }
+```
+
+#### ✅ Checkpoint: Service Worker and Manifest Working
+
+```bash
+# Verify the PWA works offline:
+# 1. Ensure BOTH servers are running (api.py and main.py)
+# 2. Open http://localhost:5000 and then DevTools (F12) → Application tab
+# 3. Service workers → serviceWorker.js should be "activated and is running"
+# 4. Cache storage → catalogue-assets should list all the files
+# 5. Manifest → Should show the app name and icons without errors
+# 6. Stop main.py and refresh the home page → The page should still load
+#    (extension icons from other websites still need the internet)
+# 7. Restart main.py
+```
+
+> **Nothing in the cache?** Check every path in the `assets` list is correct, then unregister the service worker in DevTools and refresh the page.
 
 ---
 
@@ -1864,23 +2113,8 @@ logging.basicConfig(
     encoding="utf-8",
     level=logging.DEBUG,
     format="%(asctime)s %(message)s",
-```
-
-````
-
-### 15: Configure the logger to log to main_security_log.log
-
-Extend the `main.py` with the implementation below, which should be inserted directly below the `imports`. This will configure the logger to log to a file for security analysis.
-
-```python
-app_log = logging.getLogger(__name__)
-logging.basicConfig(
-    filename="main_security_log.log",
-    encoding="utf-8",
-    level=logging.DEBUG,
-    format="%(asctime)s %(message)s",
 )
-````
+```
 
 #### ✅ Checkpoint: Project Complete!
 
@@ -1909,7 +2143,9 @@ logging.basicConfig(
 # ✅ Error handling displays messages
 # ✅ main_security_log.log created
 # ✅ CSRF protection enabled
-# ✅ CSP headers configured
+# ✅ CSP and security headers configured with Talisman
+# ✅ Service worker registered and home page loads offline
+# ✅ Manifest loads without errors
 #
 # Integration:
 # ✅ PWA successfully requests data from API
@@ -1974,6 +2210,7 @@ api.run(debug=True, host='0.0.0.0', port=3001)
 #### **Problem: CORS errors in browser console**
 
 **Error**: `Access to XMLHttpRequest has been blocked by CORS policy`
+**Note**: You will only see this if you request data from the API with JavaScript in the browser. The instructions use Python (`main.py`), which is not affected by CORS.
 **Solution**:
 
 1. Verify CORS is imported: `from flask_cors import CORS`
@@ -2105,7 +2342,7 @@ api.run(debug=True, host='0.0.0.0', port=3001)
 **Solution**:
 
 1. Check `con.commit()` is called after INSERT
-2. Verify `con.close()` is called
+2. Verify the connection uses `with closing(sql.connect(...)) as con:`
 3. Check database file permissions
 4. Open database in SQLite3 Editor and run SELECT query
 5. Ensure validation is passing (returns True)
@@ -2166,7 +2403,7 @@ except sqlite3.IntegrityError:
 3. Check all required packages are installed:
 
 ```bash
-pip install Flask flask_wtf flask_csp requests
+pip install Flask flask_wtf flask-talisman requests
 ```
 
 4. Verify imports at top of main.py
@@ -2202,6 +2439,26 @@ app.run(debug=True, host='0.0.0.0', port=5001)
 3. Ensure app.secret_key is set
 4. Check form method is POST
 
+#### **Problem: Browser changes the URL to https and the page won't load**
+
+**Error**: `This site can't provide a secure connection` or `ERR_SSL_PROTOCOL_ERROR`
+**Solution**:
+
+1. Check `force_https=False` is set in Talisman in main.py
+2. Restart main.py
+3. Type the full address, including `http://`: `http://localhost:5000`
+4. Try a private/incognito window, as the browser may remember the redirect
+
+#### **Problem: Styles, scripts or images are blocked**
+
+**Error**: `Refused to load... because it violates the following Content Security Policy directive`
+**Solution**:
+
+1. Read the error in the browser console to find which directive blocked it (e.g. `script-src`)
+2. Move inline styles and scripts into `style.css` and `app.js`
+3. Check the quotes in the `csp` dictionary: `"'self'"` not `"self"`
+4. Check main_security_log.log for the CSP report
+
 ### API Integration Issues
 
 #### **Problem: "Failed to retrieve data from the API"**
@@ -2213,15 +2470,16 @@ app.run(debug=True, host='0.0.0.0', port=5001)
 3. Test API endpoint directly in browser
 4. Check for firewall blocking
 5. Verify URL in main.py: `http://127.0.0.1:3000`
+6. Check the terminal running api.py for a `429` status code. This means you hit the rate limit, wait a few seconds and refresh. If it continues, restart api.py to reset the counters
 
 #### **Problem: Both servers running but no communication**
 
 **Solution**:
 
 1. Test each server independently first
-2. Check CORS is enabled on API
+2. Check the terminal running api.py to see if requests are arriving
 3. Verify requests library is installed: `pip install requests`
-4. Check browser console for CORS errors
+4. Check the terminal running main.py for errors
 5. Ensure correct ports in code
 
 #### **Problem: API returns data but PWA shows error**
